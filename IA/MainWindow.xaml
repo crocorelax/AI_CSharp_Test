@@ -12,43 +12,68 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="300"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="10">
-                        <TextBlock Text="Modèle" Margin="0,10,0,0"/>
-                        <ComboBox x:Name="CmbModel" SelectedIndex="0">
-                            <ComboBoxItem Content="MobileNetV2"/>
-                            <ComboBoxItem Content="ResNet18"/>
-                        </ComboBox>
+                    <ScrollViewer Grid.Column="0" Loaded="ScrollViewer_Loaded" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel  Margin="10">
 
-                        <TextBlock Text="Optimizer" Margin="0,10,0,0"/>
-                        <ComboBox x:Name="CmbOptimizer" SelectedIndex="0">
-                            <ComboBoxItem Content="Adam"/>
-                            <ComboBoxItem Content="SGD"/>
-                        </ComboBox>
+                            <TextBlock Text="Modèle" Margin="0,10,0,0"/>
 
-                        <TextBlock Text="Learning Rate" Margin="0,10,0,0"/>
-                        <TextBox x:Name="TxtLR" Text="0.001"/>
 
-                        <TextBlock Text="Epochs" Margin="0,10,0,0"/>
-                        <TextBox x:Name="TxtEpochs" Text="10"/>
-                        
-                        <TextBlock Text="Batch Size" Margin="0,10,0,0"/>
-                        <TextBox x:Name="TxtBatchSize" Text="16"/>
-                    </StackPanel>
+
+                            <ComboBox x:Name="CmbModel" SelectionChanged="CmbModel_SelectionChanged"/>
+
+                            <StackPanel x:Name="DynamicParamsPanel" Margin="0,10"/>
+
+                            <TextBlock Text="Optimizer" Margin="0,10,0,0"/>
+                            <ComboBox x:Name="CmbOptimizer" SelectedIndex="0">
+                                <ComboBoxItem Content="Adam"/>
+                                <ComboBoxItem Content="SGD"/>
+                            </ComboBox>
+
+                            <TextBlock Text="Learning Rate" Margin="0,10,0,0"/>
+                            <TextBox x:Name="TxtLR" Text="0.001"/>
+
+                            <TextBlock Text="Epochs" Margin="0,10,0,0"/>
+                            <TextBox x:Name="TxtEpochs" Text="10"/>
+
+                            <TextBlock Text="Batch Size" Margin="0,10,0,0"/>
+                            <TextBox x:Name="TxtBatchSize" Text="16"/>
+
+                            <TextBlock Text="Préprocessing" Margin="0,15,0,5" FontWeight="Bold"/>
+
+                            <CheckBox x:Name="ChkToFloat" Content="Convert to float" IsChecked="True"/>
+                            <CheckBox x:Name="ChkNormalize01" Content="Normalize [0,1]" IsChecked="True"/>
+                            <CheckBox x:Name="ChkResize" Content="Resize" IsChecked="True"/>
+                            <CheckBox x:Name="ChkNormalizeChannels" Content="Force RGB (1→3 / 4→3)" IsChecked="True"/>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,5">
+                                <TextBlock Text="Width:" VerticalAlignment="Center"/>
+                                <TextBox x:Name="TxtWidth" Width="50" Text="224" Margin="5,0"/>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Height:" VerticalAlignment="Center"/>
+                                <TextBox x:Name="TxtHeight" Width="50" Text="224" Margin="5,0"/>
+                            </StackPanel>
+
+                        </StackPanel>
+                    </ScrollViewer>
                     <Image x:Name="ImgPreview" Margin="10" Stretch="Uniform"/>
-                    <StackPanel Grid.Column="2" Margin="10">
-                        <Button x:Name="BtnLoadFolder" Content="📁 Charger Dataset" Click="BtnLoadFolder_Click" Height="35"/>
-                        <ListBox x:Name="LstImages" Height="250" Margin="0,10" SelectionChanged="LstImages_SelectionChanged"/>
-                        <ProgressBar x:Name="PrgTrain" Height="15" Margin="0,5" Visibility="Collapsed"/>
-                        <TextBlock x:Name="TxtStatus" Foreground="Black" Text="Prêt" Margin="0,5" HorizontalAlignment="Center" FontWeight="Bold"/>
-                        <Button x:Name="BtnTrain" Content="🧠 Lancer l'Entraînement (.dat)" Click="BtnTrain_Click" Height="50" Background="#4CAF50" Foreground="White" FontWeight="Bold"/>
-                        <Button x:Name="BtnPause" Content="⏸️ Pause" Click="BtnPause_Click" Margin="0,5,0,5"/>
-                        <Button Content="⏹ Stop" Click="BtnStop_Click" Margin="0,5,0,5"/>
-                        <Button Content="⚡ Eval Now" Click="BtnEvalNow_Click" Margin="0,5,0,5"/>
+                    <ScrollViewer Grid.Column="2"  Loaded="ScrollViewer_Loaded" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="10">
+                            <Button x:Name="BtnLoadFolder" Content="📁 Charger Dataset" Click="BtnLoadFolder_Click" Height="35"/>
+                            <ListBox x:Name="LstImages" Height="250" Margin="0,10" SelectionChanged="LstImages_SelectionChanged"/>
+                            <ProgressBar x:Name="PrgTrain" Height="15" Margin="0,5" Visibility="Collapsed"/>
+                            <TextBlock x:Name="TxtStatus" Foreground="Black" Text="Prêt" Margin="0,5" HorizontalAlignment="Center" FontWeight="Bold"/>
+                            <Button x:Name="BtnTrain" Content="🧠 Lancer l'Entraînement (.dat)" Click="BtnTrain_Click" Height="50" Background="#4CAF50" Foreground="White" FontWeight="Bold"/>
+                            <Button x:Name="BtnPause" Content="⏸️ Pause" Click="BtnPause_Click" Margin="0,5,0,5"/>
+                            <Button Content="⏹ Stop" Click="BtnStop_Click" Margin="0,5,0,5"/>
+                            <Button Content="⚡ Eval Now" Click="BtnEvalNow_Click" Margin="0,5,0,5"/>
 
-                        <Button Content="💾 Save Checkpoint" Click="BtnSaveCheckpoint_Click"  Background="#2196F3" Foreground="White" FontWeight="Bold" Height="40" Margin="0,5,0,0"/>
+                            <Button Content="💾 Save Checkpoint" Click="BtnSaveCheckpoint_Click"  Background="#2196F3" Foreground="White" FontWeight="Bold" Height="40" Margin="0,5,0,0"/>
 
-                        <Button Content="📦 Export ONNX" Click="BtnExportOnnx_Click" Background="#2196F3" Foreground="White" FontWeight="Bold" Height="40" Margin="0,5,0,0"/>
-                    </StackPanel>
+                            <Button Content="📦 Export ONNX" Click="BtnExportOnnx_Click" Background="#2196F3" Foreground="White" FontWeight="Bold" Height="40" Margin="0,5,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
                 </Grid>
             </TabItem>
 

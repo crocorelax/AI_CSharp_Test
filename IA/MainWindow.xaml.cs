@@ -1,149 +1,160 @@
-﻿using IA;
+﻿using IA.Data;
+using IA.ML;
+using IA.ML.Specs;
+using IA.Services;
 using Microsoft.ML.OnnxRuntime;
-using Microsoft.ML.OnnxRuntime.Tensors;
 using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using TorchSharp;
-using static TorchSharp.torch;
 using TorchTensor = TorchSharp.torch.Tensor;
 
 namespace ImageLab
 {
     public partial class MainWindow : Window
     {
-        private class ModelConfig
-        {
-            public string InputName;
-            public int Batch;
-            public int Channels;
-            public int Height;
-            public int Width;
-        }
-
-        private ModelConfig _onnxConfig;
+        private readonly DatasetLoader _datasetLoader = new();
+        private readonly ModelService _modelService = new();
+        private readonly TrainingService _trainingService = new();
+        private readonly IATrainer _trainer = new();
 
         private List<ImageEntry> _dataset = new();
-        private string _selectedTestImagePath = "";
-
-        private InferenceSession _onnxSession = null;
-        private string _activeModelType = "";
-
-        private IATrainer _trainer;
-
-        private torch.nn.Module<TorchTensor, TorchTensor> _torchModel;
-        private List<string> _labels;
+        private string _selectedTestImagePath;
 
         public MainWindow()
         {
             InitializeComponent();
-
             torchvision.io.DefaultImager = new torchvision.io.SkiaImager();
 
-            _trainer = new IATrainer();
+            InitModels();
         }
 
-        #region DATASET
+        private void InitModels()
+        {
+            var registry = ModelRegistry.Get();
+            CmbModel.ItemsSource = registry.Select(m => m.Name);
+            CmbModel.SelectedIndex = 0;
+        }
+
+        #region Dataset
 
         private void BtnLoadFolder_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new OpenFolderDialog();
+            if (dialog.ShowDialog() != true) return;
 
-            if (dialog.ShowDialog() == true)
+            _dataset = _datasetLoader.Load(dialog.FolderName);
+
+            LstImages.Items.Clear();
+            foreach (var img in _dataset)
+                LstImages.Items.Add($"{img.Label} | {Path.GetFileName(img.Path)}");
+
+            TxtStatus.Text = $"{_dataset.Count} images chargées.";
+        }
+
+        #endregion
+
+        #region Model
+
+        private void CmbModel_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            // Sécurité : au démarrage ou si la liste est vidée, SelectedItem peut être null
+            if (CmbModel.SelectedItem == null) return;
+
+            // Récupération propre du nom (marche que ce soit un string ou un objet spec)
+            string modelName = CmbModel.SelectedItem.ToString();
+
+            // Si vous avez lié directement des objets ModelSpec à la ComboBox :
+            // var spec = (ModelSpec)CmbModel.SelectedItem; 
+
+            var spec = ModelRegistry.Get().FirstOrDefault(x => x.Name == modelName);
+
+            if (spec != null)
             {
-                _dataset.Clear();
-                LstImages.Items.Clear();
+                RenderModelParams(spec);
+            }
+        }
 
-                foreach (var subDir in Directory.GetDirectories(dialog.FolderName))
+        private void RenderModelParams(ModelSpec spec)
+        {
+            DynamicParamsPanel.Children.Clear();
+
+            foreach (var p in spec.Params)
+            {
+                _trainer.SetModelParam(p.Key, p.Default);
+
+                DynamicParamsPanel.Children.Add(new TextBlock
                 {
-                    string label = Path.GetFileName(subDir);
+                    Text = p.Key,
+                    Margin = new Thickness(0, 5, 0, 0)
+                });
 
-                    var files = Directory.GetFiles(subDir, "*.*")
-                        .Where(f => f.EndsWith(".jpg") || f.EndsWith(".png"));
-
-                    foreach (var f in files)
+                if (p.Type == "bool")
+                {
+                    var cb = new CheckBox
                     {
-                        _dataset.Add(new ImageEntry { Path = f, Label = label });
-                        LstImages.Items.Add($"{label} | {Path.GetFileName(f)}");
-                    }
-                }
+                        IsChecked = p.Default is bool b && b
+                    };
 
-                TxtStatus.Text = $"{_dataset.Count} images chargées.";
+                    cb.Checked += (_, __) =>
+                    {
+                        _trainer.SetModelParam(p.Key, true);
+                    };
+
+                    cb.Unchecked += (_, __) =>
+                    {
+                        _trainer.SetModelParam(p.Key, false);
+                    };
+
+                    DynamicParamsPanel.Children.Add(cb);
+                }
+                else
+                {
+                    var tb = new TextBox
+                    {
+                        Text = p.Default?.ToString() ?? "",
+                        Width = 80
+                    };
+
+                    tb.TextChanged += (_, __) =>
+                    {
+                        try
+                        {
+                            object value = p.Type switch
+                            {
+                                "int" => int.Parse(tb.Text),
+                                "float" => float.Parse(tb.Text),
+                                "double" => double.Parse(tb.Text),
+                                "string" => tb.Text,
+                                _ => tb.Text
+                            };
+
+                            _trainer.SetModelParam(p.Key, value);
+                        }
+                        catch
+                        {
+                            // ignore invalid input temporarily
+                        }
+                    };
+
+                    DynamicParamsPanel.Children.Add(tb);
+                }
             }
         }
 
         #endregion
 
-        #region TRAIN (DELEGATED TO IATrainer)
+        #region Train
 
-        private async void BtnTrain_Click(object sender, RoutedEventArgs e)
+        private void BtnPause_Click(object sender, RoutedEventArgs e)
         {
-            if (_dataset.Count == 0) return;
-
-            int epochs = int.Parse(TxtEpochs.Text);
-            int batchSize = int.Parse(TxtBatchSize.Text);
-            float lr = float.Parse(TxtLR.Text);
-
-            string modelName = ((ComboBoxItem)CmbModel.SelectedItem).Content.ToString();
-            string optName = ((ComboBoxItem)CmbOptimizer.SelectedItem).Content.ToString();
-
-            var labels = _dataset.Select(x => x.Label).Distinct().ToList();
-
-            BtnTrain.IsEnabled = false;
-            PrgTrain.Visibility = Visibility.Visible;
-            PrgTrain.Value = 0;
-            PrgTrain.Maximum = _dataset.Count * epochs;
-
-            _trainer.Initialize(modelName, optName, lr, labels.Count, batchSize, epochs);
-            _trainer.SetLabels(labels);
-
-            await Task.Run(() =>
-            {
-                _trainer.TrainAsync(
-                    _dataset,
-                    log: msg =>
-                    {
-                        Dispatcher.Invoke(() => TxtStatus.Text = msg);
-                    },
-                    progress: (epoch, current, eta, value) =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            TxtStatus.Text = $"Epoch {epoch} | {current} | {eta}";
-                            PrgTrain.Value = value;
-                        });
-                    },
-                    epochResult: (epoch, acc) =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            TxtStatus.Text = $"Epoch {epoch} Acc: {acc:P2}";
-                        });
-                    }
-                ).GetAwaiter().GetResult();
-            });
-
-            var dialog = new Microsoft.Win32.SaveFileDialog
-            {
-                Filter = "Checkpoint (*.pt)|*.pt",
-                FileName = "checkpoint.pt"
-            };
-
-            if (dialog.ShowDialog() != true)
-                return;
-
-            _trainer.SaveCheckpoint(dialog.FileName);
-
-            BtnTrain.IsEnabled = true;
-            PrgTrain.Visibility = Visibility.Collapsed;
-
-            MessageBox.Show("Training terminé");
+            _trainer.PauseRequested = !_trainer.PauseRequested;
         }
 
         private void BtnStop_Click(object sender, RoutedEventArgs e)
@@ -151,84 +162,92 @@ namespace ImageLab
             _trainer.StopRequested = true;
         }
 
-        private void BtnPause_Click(object sender, RoutedEventArgs e)
+        private async void BtnTrain_Click(object sender, RoutedEventArgs e)
         {
-            _trainer.PauseRequested = !_trainer.PauseRequested;
-            BtnPause.Content = _trainer.PauseRequested ? "▶ Play" : "⏸️ Pause";
-        }
+            if (_dataset.Count == 0) return;
 
-        private void BtnSaveCheckpoint_Click(object sender, RoutedEventArgs e)
-        {
-            if (_trainer?.Model == null)
-                return;
+            BtnTrain.IsEnabled = false;
 
-            var dialog = new Microsoft.Win32.SaveFileDialog
-            {
-                Filter = "Checkpoint (*.pt)|*.pt",
-                FileName = "checkpoint.pt"
-            };
+            try { 
 
-            if (dialog.ShowDialog() != true)
-                return;
+                var labels = _dataset.Select(x => x.Label).Distinct().ToList();
 
-            _trainer.SaveCheckpoint(dialog.FileName);
+                var preprocess = GetPreprocessOptions();
 
-            MessageBox.Show("Checkpoint sauvegardé");
-        }
+                _trainingService.Configure(_trainer, preprocess);
 
-        private void BtnExportOnnx_Click(object sender, RoutedEventArgs e)
-        {
-            if (_trainer?.Model == null)
-                return;
+                // 1. Extraire le nom du modèle (depuis l'objet ModelSpec)
+                string modelName = (CmbModel.SelectedItem is ModelSpec spec)
+                    ? spec.Name
+                    : CmbModel.SelectedItem?.ToString() ?? "";
 
-            try
-            {
-                var model = _trainer.Model;
-                model.eval();
+                // 2. Extraire le nom de l'optimiseur (depuis le ComboBoxItem du XAML)
+                string optimizerName = (CmbOptimizer.SelectedItem is ComboBoxItem cbi) ? cbi.Content.ToString() : CmbOptimizer.SelectedItem?.ToString() ?? "";
 
-                // dummy input (batch=1, RGB, 224x224)
-                var dummy = torch.randn(1, 3, 224, 224);
+                // 3. Appel du service avec les chaînes nettoyées
+                await _trainingService.TrainAsync(
+                    dataset: _dataset,
+                    labels: labels,
+                    modelName: modelName,     // Reçoit "resnet18"
+                    optimizerName: optimizerName, // Reçoit "Adam"
+                    lr: float.Parse(TxtLR.Text),
+                    batchSize: int.Parse(TxtBatchSize.Text),
+                    epochs: int.Parse(TxtEpochs.Text),
+                    dispatcher: Dispatcher,
+                    statusText: TxtStatus,
+                    progressBar: PrgTrain
+                );
 
-                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "model.onnx");
+                MessageBox.Show("Training terminé");
 
-                //ça n'existe pas encore...
-
-                MessageBox.Show("ONNX exporté : " + path);
             }
-            catch (Exception ex)
+            catch(Exception ex)
             {
-                MessageBox.Show("Erreur export ONNX : " + ex.Message);
+                MessageBox.Show("Source : " + ex.Source + "\nMessage : "+ex.Message);
+
+            }
+            finally
+            {
+                BtnTrain.IsEnabled = true;
             }
         }
-
-        #endregion
-
-        #region EVAL
 
         private async void BtnEvalNow_Click(object sender, RoutedEventArgs e)
         {
-            if (_trainer.Model == null || _trainer.Labels == null)
-                return;
+            if (_dataset.Count == 0) return;
 
-            TxtStatus.Text = "Évaluation...";
+            var labels = _dataset.Select(x => x.Label).Distinct().ToList();
 
-            var labels = _trainer.Labels;
-
-            var labelToIndex = labels
+            var map = labels
                 .Select((l, i) => new { l, i })
                 .ToDictionary(x => x.l, x => x.i);
 
+            var rnd = new Random();
+            var sample = _dataset.OrderBy(_ => rnd.Next()).Take(50).ToList();
+
             float acc = await Task.Run(() =>
-                _trainer.Evaluate(_dataset.Take(50).ToList(), labelToIndex)
+                _trainer.Evaluate(sample, map)
             );
 
             TxtStatus.Text = $"Accuracy: {acc:P2}";
         }
 
+        private void BtnSaveCheckpoint_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new SaveFileDialog
+            {
+                Filter = "Checkpoint (*.pt)|*.pt",
+                FileName = "checkpoint.pt"
+            };
+
+            if (dialog.ShowDialog() != true) return;
+
+            _trainer.SaveCheckpoint(dialog.FileName);
+        }
+
         #endregion
 
-        #region ONNX / TORCH INFERENCE
-
+        #region Model Import / Export
         private void BtnImportModel_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new OpenFileDialog
@@ -236,57 +255,51 @@ namespace ImageLab
                 Filter = "Modèles (*.onnx;*.pt)|*.onnx;*.pt"
             };
 
-            if (dialog.ShowDialog() != true)
-                return;
+            if (dialog.ShowDialog() != true) return;
 
-            string ext = Path.GetExtension(dialog.FileName).ToLower();
+            _modelService.Load(dialog.FileName);
 
-            if (ext == ".onnx")
-            {
-                _activeModelType = "ONNX";
-                _onnxSession = new InferenceSession(dialog.FileName);
-                _onnxConfig = AnalyzeOnnxModel(_onnxSession);
-
-                TxtModelInfo.Text = $"ONNX chargé | {_onnxConfig.InputName}";
-            }
-            else
-            {
-                _activeModelType = "TORCH";
-
-                // rebuild model EXACT (important)
-                if (File.Exists("checkpoint.labels.txt"))
-                    _labels = File.ReadAllLines("checkpoint.labels.txt").ToList();
-
-                int numClasses = _labels?.Count ?? 2;
-
-                _torchModel = torchvision.models.mobilenet_v2(numClasses);
-
-                // load weights
-                _torchModel.load(dialog.FileName);
-                _torchModel.eval();
-
-                TxtModelInfo.Text = $"Torch chargé | classes: {numClasses}";
-            }
+            TxtModelInfo.Text = _modelService.Description;
         }
 
-        private ModelConfig AnalyzeOnnxModel(InferenceSession session)
+        private void BtnExportOnnx_Click(object sender, RoutedEventArgs e)
         {
-            var input = session.InputMetadata.First();
-            var dims = input.Value.Dimensions.ToArray();
-
-            return new ModelConfig
-            {
-                InputName = input.Key,
-                Batch = dims[0] > 0 ? dims[0] : 1,
-                Channels = dims[1],
-                Height = dims[2],
-                Width = dims[3]
-            };
+            MessageBox.Show("Export ONNX non supporté directement avec TorchSharp.");
         }
 
         #endregion
 
-        #region PREDICT
+        #region Predict
+
+        private void BtnPredict_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(_selectedTestImagePath))
+                return;
+
+            var result = _modelService.Predict(
+                _selectedTestImagePath,
+                _trainingService.Preprocess
+            );
+
+            MessageBox.Show($"Prediction: {result}");
+        }
+
+        #endregion
+
+        #region UI
+
+        private PreprocessOptions GetPreprocessOptions()
+        {
+            return new PreprocessOptions
+            {
+                ToFloat = ChkToFloat.IsChecked == true,
+                Normalize01 = ChkNormalize01.IsChecked == true,
+                Resize = ChkResize.IsChecked == true,
+                Normalize = ChkNormalizeChannels.IsChecked == true,
+                Width = int.TryParse(TxtWidth.Text, out int w) ? w : 224,
+                Height = int.TryParse(TxtHeight.Text, out int h) ? h : 224
+            };
+        }
 
         private void BtnSelectTestImage_Click(object sender, RoutedEventArgs e)
         {
@@ -299,64 +312,38 @@ namespace ImageLab
             }
         }
 
-        private void BtnPredict_Click(object sender, RoutedEventArgs e)
-        {
-            if (string.IsNullOrEmpty(_selectedTestImagePath))
-                return;
-
-            using var img = torchvision.io.read_image(_selectedTestImagePath);
-            using var floatImg = torchvision.transforms.functional.convert_image_dtype(img, ScalarType.Float32);
-
-            if (_activeModelType == "ONNX")
-            {
-                using var resized = torchvision.transforms.functional.resize(
-                    floatImg,
-                    _onnxConfig.Height,
-                    _onnxConfig.Width
-                );
-
-                using var input = resized.unsqueeze(0);
-
-                var tensor = new DenseTensor<float>(
-                    input.data<float>().ToArray(),
-                    new[] { 1, _onnxConfig.Channels, _onnxConfig.Height, _onnxConfig.Width }
-                );
-
-                var inputs = new List<NamedOnnxValue>
-                {
-                    NamedOnnxValue.CreateFromTensor(_onnxConfig.InputName, tensor)
-                };
-
-                using var results = _onnxSession.Run(inputs);
-
-                var output = results.First().AsEnumerable<float>().ToList();
-                int idx = output.IndexOf(output.Max());
-
-                MessageBox.Show($"ONNX Prediction: {idx}");
-            }
-            else if (_activeModelType == "TORCH")
-            {
-                using var resized = torchvision.transforms.functional.resize(floatImg, 224, 224);
-                using var input = resized.unsqueeze(0);
-
-                using var output = _torchModel.forward(input);
-
-                var idx = output.argmax(1).item<long>();
-
-                string label = (_labels != null && idx < _labels.Count)
-                    ? _labels[(int)idx]
-                    : idx.ToString();
-
-                MessageBox.Show($"Torch Prediction: {label}");
-            }
-        }
-
-        #endregion
-
         private void LstImages_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (LstImages.SelectedIndex >= 0)
-                ImgPreview.Source = new BitmapImage(new Uri(_dataset[LstImages.SelectedIndex].Path));
+                ImgPreview.Source = new BitmapImage(
+                    new Uri(_dataset[LstImages.SelectedIndex].Path));
+        }
+
+        private void ScrollViewer_Loaded(object sender, RoutedEventArgs e)
+        {
+            ScrollViewerMouseWheelFix.Attach((ScrollViewer)sender);
+        }
+
+        #endregion
+    }
+
+    public static class ScrollViewerMouseWheelFix
+    {
+        public static void Attach(ScrollViewer scrollViewer)
+        {
+            scrollViewer.PreviewMouseWheel += (s, e) =>
+            {
+                if (e.Handled) return;
+
+                e.Handled = true;
+
+                var eventArg = new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+                {
+                    RoutedEvent = UIElement.MouseWheelEvent
+                };
+
+                scrollViewer.RaiseEvent(eventArg);
+            };
         }
     }
 }
